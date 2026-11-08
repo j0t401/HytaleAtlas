@@ -8,18 +8,24 @@ class V1Strata {
     this.datasetId = data.datasetId;
     for (const [id, b] of this.biomes) k.biomes.get(id).environments = b.environments;
   }
-  bands(x, z, biomeId, column = new Uint16Array(320)) {
+  bands(x, z, biomeId, column = new Uint16Array(320), environment) {
     const k = this.k,
       b = this.biomes.get(biomeId ?? k.at(x, z).biomeId);
-    column.fill(k.environmentAt(x, z));
+    column.fill(environment ?? k.environmentAt(x, z));
+    const boundaries = [0];
     for (const l of b.layers) {
       if (!k.condition(l.mapCondition, x, z)) continue;
       const e = l.entries.find((e) => k.condition(e.mapCondition, x, z));
       if (!e) continue;
       const min = Math.max(0, Math.floor(k.supplier(e.min, x, z))),
-        max = Math.min(320, Math.floor(k.supplier(e.max, x, z)));
-      if (l.environmentId !== -2147483648 && max > min) column.fill(l.environmentId, min, max);
-      let layerY = Math.floor(k.supplier(e.max, x, z)),
+        top = Math.floor(k.supplier(e.max, x, z)),
+        max = Math.min(320, top);
+      if (l.environmentId !== -2147483648 && max > min) {
+        column.fill(l.environmentId, min, max);
+        boundaries.push(min);
+        if (max < 320) boundaries.push(max);
+      }
+      let layerY = top,
         stopped = false;
       for (const item of e.repetitions) {
         const n = k.repetitions(item, x, z);
@@ -35,7 +41,8 @@ class V1Strata {
     }
     const runs = [];
     let previous = -1;
-    for (let y = 0; y < 320; y++)
+    // Only the edges of layer writes can change the final environment.
+    for (const y of boundaries.sort((a, b) => a - b))
       if (column[y] !== previous) {
         runs.push(y, column[y]);
         previous = column[y];

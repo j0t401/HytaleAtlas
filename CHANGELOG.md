@@ -1,5 +1,12 @@
 # Cambios
 
+## 0.13.0
+
+- Dos resoluciones fijas por región, con reutilización de muestras entre la vista rápida y la definitiva.
+- Zoom entre 0,08 y 0,75 píxeles CSS por bloque y precarga direccional de hasta cuatro teselas.
+- Caché visual por uso reciente con presupuesto estimado por bytes y preparación de imágenes en el worker cuando está disponible.
+- Menos consultas de entorno, recorridos de franjas y trabajo para representar hábitats.
+
 ## 0.12.0
 
 - Auditoría de 321 reglas de marcador, 5.135 prefabs, 502 roles concretos y 194 configuraciones de aparición natural/balizas.

@@ -2,7 +2,7 @@
 
 Explorador de semillas de Hytale con mapa oscuro en 2D, biomas de superficie y subsuelo, estructuras, recursos, anclas de mobs y zonas posibles de aparición. Se publica como una web estática: los cálculos se ejecutan en el navegador, sin servidor de Hytale ni archivos del juego en el PC del visitante.
 
-**Atlas 0.12.0 · perfil incluido: Hytale 0.8.0-pre.4, WorldGen V1 · experimental.** El número del Atlas es independiente de la versión del juego. Las pre-releases nuevas necesitan otro perfil de datos y validación; el proyecto no lo actualiza automáticamente.
+**Atlas 0.13.0 · perfil incluido: Hytale 0.8.0-pre.4, WorldGen V1 · experimental.** El número del Atlas es independiente de la versión del juego. Las pre-releases nuevas necesitan otro perfil de datos y validación; el proyecto no lo actualiza automáticamente.
 
 ## Empezar
 
@@ -38,6 +38,8 @@ Los mobs distinguen **anclas**, **marcadores condicionales** y **hábitats**. Al
 La auditoría del perfil revisó 321 reglas de marcadores, 5.135 prefabs y 194 configuraciones de aparición natural/balizas. Hay 518 roles en el catálogo: **262 con una fuente localizable** y **256 sin ubicación identificada** en este perfil V1. De los localizables, 176 disponen de reglas de hábitat; algunos también tienen marcadores. Los no localizables permanecen identificados y deshabilitados, porque pueden depender de instancias, eventos o fuentes no incluidas. Consulta el [informe de cobertura](docs/validation/mob-coverage-0.12.0.json); no se afirma que todos los roles se generen en el mundo normal.
 
 Las rarezas son categorías orientativas y editables del Atlas, no probabilidades de aparición medidas. Goldenwood Log es una categoría de recurso que agrupa los troncos compatibles del juego. El catálogo identifica siete gólems: cinco con reglas de marcador fijo y dos sin ancla fija localizable en este perfil. Un ancla no garantiza que exista un NPC vivo si no se cumplen las condiciones del juego.
+
+La cámara conserva un rango de 0,08 a 0,75 píxeles CSS por bloque. El terreno tiene dos resoluciones fijas por región, una vista rápida cada 64 bloques y una definitiva cada 16. El zoom escala las teselas guardadas. Los iconos y las consultas de coordenadas usan sus datos independientes.
 
 ## Cómo funciona
 

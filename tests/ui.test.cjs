@@ -48,7 +48,6 @@ for (const x of html.matchAll(/id="([^"]+)"/g)) elements.set(x[1], el());
 elements.get('seed').value = '42';
 elements.get('show-structures').checked = true;
 elements.get('stratum').value = 'surface';
-elements.get('quality').value = '1.4';
 let resize;
 const s = {
   console,
@@ -160,7 +159,7 @@ assert(elements.get('poi-picker').children[0].children[0].textContent.includes('
 elements.get('poi-category').value = '';
 elements.get('poi-rarity').value = '';
 vm.runInContext(
-  "poiPoints.clear();tiles.clear();strataCatalog={1:{name:'Env_Zone4_Lava',color:'#991100'},2:{name:'Env_Zone4_Jungle',color:'#009944'}};tiles.set('strata',{key:'strata',x:0,z:0,step:100,n:1,image:document.createElement('canvas'),pixels:new Uint8ClampedArray([255,255,255,255]),ids:new Uint16Array([1]),strataOffsets:new Uint32Array([0,4]),strataValues:new Uint16Array([0,1,40,2])});",
+  "poiPoints.clear();tiles.clear();strataCatalog={1:{name:'Env_Zone4_Lava',color:'#991100'},2:{name:'Env_Zone4_Jungle',color:'#009944'}};tiles.set(tileKey(0,0),{key:tileKey(0,0),x:0,z:0,step:16,n:1,image:document.createElement('canvas'),pixels:new Uint8ClampedArray([255,255,255,255]),ids:new Uint16Array([1]),strataOffsets:new Uint32Array([0,4]),strataValues:new Uint16Array([0,1,40,2])});",
   c,
 );
 elements.get('stratum').value = 'underground';
@@ -172,10 +171,10 @@ assert.equal(
   0,
   'Geographic underground must not start the cave/block worker',
 );
-assert.equal(vm.runInContext("tiles.get('strata').strataY", c), 40);
+assert.equal(vm.runInContext('tiles.get(tileKey(0,0)).strataY', c), 40);
 elements.get('depth').value = '20';
 vm.runInContext('draw()', c);
-assert.equal(vm.runInContext("tiles.get('strata').strataY", c), 20);
+assert.equal(vm.runInContext('tiles.get(tileKey(0,0)).strataY', c), 20);
 assert.equal(
   workers.reduce((n, w) => n + w.messages.length, 0),
   beforeLayer,
@@ -248,3 +247,8 @@ assert.equal(
   'Habitat-only selection does not start final-block generation',
 );
 console.log({ habitatOnlySelectionSkipsGeneration: true, grizzlySearchAlias: true });
+
+assert.equal(vm.runInContext('zoom = 0.08; plan()[0].step', c), 16);
+assert.equal(vm.runInContext('zoom = 0.75; plan()[0].step', c), 16);
+assert.equal(vm.runInContext('zoomAt(999); zoom', c), 0.75);
+assert.equal(vm.runInContext('zoomAt(0.0001); zoom', c), 0.08);

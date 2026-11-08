@@ -100,11 +100,23 @@ async function wait(w, fn) {
 (async () => {
   const a = start();
   await a.s.onmessage({ data: { type: 'seed', generation: 1, seed: '42' } });
+  vm.runInContext(
+    'globalThis.samplesComputed = 0; const originalBands = strata.bands.bind(strata); strata.bands = (...args) => { samplesComputed++; return originalBands(...args); }',
+    a.c,
+  );
   const task = { key: 'strata-cache', x: 3200, z: -2200, step: 16, n: 32 };
   const t = performance.now();
   await a.s.onmessage({ data: { type: 'view', generation: 1, tasks: [task] } });
   await wait(a, () => a.messages.some((m) => m.type === 'tile' && !m.preview));
   const first = a.messages.find((m) => m.type === 'tile' && !m.preview);
+  const preview = a.messages.find((m) => m.type === 'tile' && m.preview);
+  assert.equal(preview.step, task.step * 4);
+  assert.equal(first.step, task.step);
+  assert.equal(
+    a.s.samplesComputed,
+    task.n ** 2,
+    'Refinement must reuse the aligned preview samples',
+  );
   assert.equal(first.strataOffsets.length, 1025);
   assert(first.strataValues.length >= 2048);
   assert.equal(first.surfaceEnvironments.length, first.ids.length);

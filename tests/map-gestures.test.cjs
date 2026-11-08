@@ -5,6 +5,7 @@ let view = { x: 100, z: -80, zoom: 2, left: 200, top: 60, width: 800, height: 60
   commits = 0;
 const g = new Gestures({
   view: () => view,
+  clampZoom: (value) => Math.max(0.08, Math.min(32, value)),
   change: (v) => Object.assign(view, v),
   tap: () => taps++,
   commit: () => commits++,

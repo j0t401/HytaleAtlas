@@ -222,7 +222,7 @@ canvas.onpointermove = (e) => {
 };
 
 let strataLegendKey = '';
-function updateStrataLegend() {
+function updateStrataLegend(visibleTiles) {
   const box = $('strata-legend');
   if ($('stratum').value !== 'underground') {
     if (strataLegendKey !== 'surface') {
@@ -232,13 +232,7 @@ function updateStrataLegend() {
     return;
   }
   const ids = new Set();
-  for (const t of tiles.values()) {
-    const x = (t.x - cx) * zoom + w / 2,
-      z = (t.z - cz) * zoom + h / 2,
-      size = t.n * t.step * zoom;
-    if (x > w || z > h || x + size < 0 || z + size < 0) continue;
-    for (const id of t.strataIds || []) ids.add(id);
-  }
+  for (const t of visibleTiles) for (const id of t.strataIds || []) ids.add(id);
   const key = [...ids].sort((a, b) => a - b).join('/');
   if (key === strataLegendKey) return;
   strataLegendKey = key;

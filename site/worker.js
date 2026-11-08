@@ -129,6 +129,7 @@ function details() {
 }
 
 let tileSeed = '';
+const previews = new Map();
 const tileDisk =
   typeof indexedDB === 'undefined'
     ? Promise.resolve(null)
@@ -161,7 +162,7 @@ async function saveTile(key, value) {
   } catch {}
 }
 // Transfer buffers only after IndexedDB has serialized its own copy.
-function postTile(tile) {
+async function postTile(tile, obsolete) {
   const {
     key,
     x,
@@ -175,6 +176,26 @@ function postTile(tile) {
     surfaceEnvironments,
     preview = false,
   } = tile;
+  let image;
+  if (typeof createImageBitmap === 'function' && typeof ImageData === 'function') {
+    try {
+      image = await createImageBitmap(new ImageData(pixels, n, n));
+    } catch {
+      // The page can create the raster from the transferred pixels.
+    }
+  }
+  if (obsolete()) {
+    image?.close();
+    return;
+  }
+  const transfer = [
+    pixels.buffer,
+    ids.buffer,
+    strataOffsets.buffer,
+    strataValues.buffer,
+    surfaceEnvironments.buffer,
+  ];
+  if (image) transfer.push(image);
   postMessage(
     {
       type: 'tile',
@@ -190,14 +211,9 @@ function postTile(tile) {
       strataOffsets,
       strataValues,
       surfaceEnvironments,
+      image,
     },
-    [
-      pixels.buffer,
-      ids.buffer,
-      strataOffsets.buffer,
-      strataValues.buffer,
-      surfaceEnvironments.buffer,
-    ],
+    transfer,
   );
 }
 async function render(task, preview) {
@@ -205,23 +221,24 @@ async function render(task, preview) {
     factor = preview ? 4 : 1,
     n = Math.ceil(task.n / factor),
     step = task.step * factor,
-    { key, x, z } = task,
-    pixels = new Uint8ClampedArray(n * n * 4),
+    { key, x, z } = task;
+  const obsolete = () => epoch !== generation || !wanted.has(key);
+  const diskKey = 'strata-v3/' + tileSeed + '/' + key;
+  if (task.restored && !preview) return;
+  const coarse = !preview && previews.get(key);
+  const saved = coarse ? null : await readTile(diskKey);
+  if (obsolete()) return;
+  if (saved) {
+    task.restored = true;
+    await postTile({ ...saved, generation: epoch, preview: false }, obsolete);
+    return;
+  }
+  const pixels = new Uint8ClampedArray(n * n * 4),
     ids = new Uint16Array(n * n),
     surfaceEnvironments = new Uint16Array(n * n),
     strataOffsets = new Uint32Array(n * n + 1),
     strataRuns = [],
     strataColumn = new Uint16Array(320);
-  const obsolete = () => epoch !== generation || !wanted.has(key);
-  const diskKey = 'strata-v3/' + tileSeed + '/' + key;
-  if (task.restored && !preview) return;
-  const saved = await readTile(diskKey);
-  if (obsolete()) return;
-  if (saved) {
-    task.restored = true;
-    postTile({ ...saved, generation: epoch, preview: false });
-    return;
-  }
   let start = performance.now();
   for (let row = 0; row < n; row++) {
     for (let col = 0; col < n; col++) {
@@ -231,6 +248,15 @@ async function render(task, preview) {
       strataOffsets[i] = strataRuns.length;
       if (wx < minCoordinate || wx > maxCoordinate || wz < minCoordinate || wz > maxCoordinate)
         continue;
+      if (coarse && row % 4 === 0 && col % 4 === 0) {
+        const j = (row / 4) * coarse.n + col / 4;
+        ids[i] = coarse.ids[j];
+        surfaceEnvironments[i] = coarse.surfaceEnvironments[j];
+        pixels.set(coarse.pixels.subarray(j * 4, j * 4 + 4), i * 4);
+        for (let a = coarse.strataOffsets[j]; a < coarse.strataOffsets[j + 1]; a++)
+          strataRuns.push(coarse.strataValues[a]);
+        continue;
+      }
       const b = kernel.at(wx, wz),
         color = colors.get(b.biomeId);
       ids[i] = b.biomeId;
@@ -239,7 +265,7 @@ async function render(task, preview) {
       pixels[i * 4 + 1] = (color >>> 8) & 255;
       pixels[i * 4 + 2] = color & 255;
       pixels[i * 4 + 3] = 255;
-      strataRuns.push(...strata.bands(wx, wz, b.biomeId, strataColumn));
+      strataRuns.push(...strata.bands(wx, wz, b.biomeId, strataColumn, surfaceEnvironments[i]));
     }
     if (performance.now() - start > 12) {
       await pause();
@@ -249,38 +275,38 @@ async function render(task, preview) {
   }
   strataOffsets[n * n] = strataRuns.length;
   const strataValues = new Uint16Array(strataRuns);
-  if (!obsolete()) {
-    if (!preview)
-      await saveTile(diskKey, {
-        type: 'tile',
-        key,
-        x,
-        z,
-        step,
-        n,
-        pixels,
-        ids,
-        strataOffsets,
-        strataValues,
-        surfaceEnvironments,
-      });
-    if (!obsolete())
-      postTile({
-        type: 'tile',
-        generation: epoch,
-        key,
-        x,
-        z,
-        step,
-        n,
-        preview,
-        pixels,
-        ids,
-        strataOffsets,
-        strataValues,
-        surfaceEnvironments,
-      });
+  if (obsolete()) return;
+  const tile = {
+    type: 'tile',
+    generation: epoch,
+    key,
+    x,
+    z,
+    step,
+    n,
+    preview,
+    pixels,
+    ids,
+    strataOffsets,
+    strataValues,
+    surfaceEnvironments,
+  };
+  if (preview) {
+    // Keep the small preview until refinement. Transferring the original detaches its buffers.
+    previews.set(key, {
+      n,
+      pixels: pixels.slice(),
+      ids: ids.slice(),
+      strataOffsets: strataOffsets.slice(),
+      strataValues: strataValues.slice(),
+      surfaceEnvironments: surfaceEnvironments.slice(),
+    });
+    if (previews.size > 512) previews.delete(previews.keys().next().value);
+  } else {
+    previews.delete(key);
+    await saveTile(diskKey, tile);
   }
+  if (!obsolete()) await postTile(tile, obsolete);
 }
 async function pump() {
   if (running) return;
@@ -308,6 +334,7 @@ onmessage = async ({ data }) => {
       tileSeed = '0.8.0/' + raw.version + '/' + strata.datasetId + '/' + data.seed;
       queue = [];
       wanted.clear();
+      previews.clear();
       kernel.setSeed(data.seed);
       metadata('ready', raw);
       if (detailKernel) publishDetails();
@@ -315,10 +342,15 @@ onmessage = async ({ data }) => {
     }
     if (data.type === 'view' && data.generation === generation) {
       wanted = new Map(data.tasks.map((t) => [t.key, t]));
+      for (const key of previews.keys()) if (!wanted.has(key)) previews.delete(key);
       const jobs = [];
       for (const stage of [0, 1])
         for (const task of data.tasks) {
-          if ((stage === 0 && task.hasPreview) || (stage === 1 && task.hasBiomes)) continue;
+          if (
+            (stage === 0 && (task.hasPreview || task.prefetch || previews.has(task.key))) ||
+            (stage === 1 && task.hasBiomes)
+          )
+            continue;
           if (
             active?.generation === generation &&
             active.task.key === task.key &&

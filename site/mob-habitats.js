@@ -18,7 +18,11 @@ class AtlasMobHabitats {
     for (const t of types)
       for (const id of t.habitatEnvironments || []) {
         if (!this.byEnvironment.has(id)) this.byEnvironment.set(id, []);
-        this.byEnvironment.get(id).push(t);
+        this.byEnvironment.get(id).push({
+          key: t.key,
+          name: t.name,
+          habitatRules: t.habitats.filter((h) => h.environmentIds.includes(id)),
+        });
       }
   }
   sample(tile, depth = null) {
@@ -32,39 +36,36 @@ class AtlasMobHabitats {
     }
     if (cached.has(key)) return cached.get(key);
     const pixels = new Uint8ClampedArray(tile.n * tile.n * 4),
-      groups = new Map();
+      samples = new Map(),
+      color = [125, 228, 199, 48];
     for (let i = 0; i < tile.n * tile.n; i++) {
       if (tile.pixels && tile.pixels[i * 4 + 3] === 0) continue;
       const id =
         depth === null
           ? tile.surfaceEnvironments[i]
           : this.at(tile.strataOffsets, tile.strataValues, i, depth);
-      const types = this.byEnvironment.get(id);
-      if (!types) continue;
-      pixels.set([125, 228, 199, 48], i * 4);
+      if (!this.byEnvironment.has(id)) continue;
+      pixels.set(color, i * 4);
       const column = i % tile.n,
         row = Math.floor(i / tile.n),
         distance = (column - tile.n / 2) ** 2 + (row - tile.n / 2) ** 2;
-      for (const type of types) {
-        const gkey = type.key + '/' + id,
-          previous = groups.get(gkey);
-        if (!previous || distance < previous.distance)
-          groups.set(gkey, {
-            key: type.key,
-            kind: 'mob',
-            name: type.name,
-            x: tile.x + column * tile.step,
-            z: tile.z + row * tile.step,
-            y: depth,
-            source: 'habitat',
-            confirmed: false,
-            environmentId: id,
-            distance,
-            habitatRules: type.habitats.filter((h) => h.environmentIds.includes(id)),
-          });
-      }
+      const previous = samples.get(id);
+      if (!previous || distance < previous.distance)
+        samples.set(id, { x: tile.x + column * tile.step, z: tile.z + row * tile.step, distance });
     }
-    const result = { pixels, points: [...groups.values()] };
+    const points = [];
+    for (const [environmentId, sample] of samples)
+      for (const type of this.byEnvironment.get(environmentId))
+        points.push({
+          ...type,
+          ...sample,
+          kind: 'mob',
+          y: depth,
+          source: 'habitat',
+          confirmed: false,
+          environmentId,
+        });
+    const result = { pixels, points };
     cached.set(key, result);
     if (cached.size > 2) cached.delete(cached.keys().next().value);
     return result;

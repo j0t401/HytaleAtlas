@@ -493,6 +493,7 @@ function renderPoiPicker() {
   $('poi-count').textContent =
     `${poiSelected.size} seleccionados · ${matching.length} tipos · todos los zooms`;
 }
+let lastPOIRequest = '';
 function queryPOIs() {
   if (!initialized) return;
   if (!poiWorker) {
@@ -511,6 +512,7 @@ function queryPOIs() {
         return;
       }
       if (d.type === 'error') {
+        lastPOIRequest = '';
         $('poi-status').textContent = d.message;
         $('status').textContent = 'Consulta incompleta: ' + d.message;
         return;
@@ -546,17 +548,20 @@ function queryPOIs() {
     ),
     regionSize = types.some((k) => ['wood', 'ore'].includes(poiTypes.get(k)?.kind)) ? 128 : 512,
     regions = [];
-  for (
-    let z = Math.floor((cz - h / 2 / zoom) / regionSize) * regionSize;
-    z < cz + h / 2 / zoom;
-    z += regionSize
-  )
-    for (
-      let x = Math.floor((cx - w / 2 / zoom) / regionSize) * regionSize;
-      x < cx + w / 2 / zoom;
-      x += regionSize
-    )
-      regions.push({ x, z, size: regionSize });
+  const left = Math.floor((cx - w / 2 / zoom) / regionSize) * regionSize;
+  const top = Math.floor((cz - h / 2 / zoom) / regionSize) * regionSize;
+  const right = Math.ceil((cx + w / 2 / zoom) / regionSize) * regionSize;
+  const bottom = Math.ceil((cz + h / 2 / zoom) / regionSize) * regionSize;
+  const signature = JSON.stringify([
+    epoch,
+    types.slice().sort(),
+    types.length ? [regionSize, left, top, right, bottom] : null,
+  ]);
+  if (signature === lastPOIRequest) return;
+  lastPOIRequest = signature;
+  if (types.length)
+    for (let z = top; z < bottom; z += regionSize)
+      for (let x = left; x < right; x += regionSize) regions.push({ x, z, size: regionSize });
   regions.sort(
     (a, b) =>
       (a.x + regionSize / 2 - cx) ** 2 +

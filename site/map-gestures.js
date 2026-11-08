@@ -37,9 +37,8 @@ class AtlasMapGestures {
     const center = p.length > 1 ? { x: (p[0].x + p[1].x) / 2, y: (p[0].y + p[1].y) / 2 } : p[0];
     const z =
       p.length > 1 && b.distance > 0
-        ? Math.max(
-            0.08,
-            Math.min(32, (b.zoom * Math.hypot(p[1].x - p[0].x, p[1].y - p[0].y)) / b.distance),
+        ? this.options.clampZoom(
+            (b.zoom * Math.hypot(p[1].x - p[0].x, p[1].y - p[0].y)) / b.distance,
           )
         : b.zoom;
     this.options.change({

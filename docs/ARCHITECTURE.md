@@ -28,9 +28,9 @@ Los iconos son canvases reutilizados, no imágenes remotas. El orden de dibujo s
 
 ## Teselas y subsuelo
 
-`worker.js` produce una previsualización y una tesela final según la resolución planificada por la cámara. Cada muestra conserva el bioma y una lista de cambios de entorno a lo largo de Y=0..319. `strata.js` aplica las capas nativas y las comprime en franjas. La interfaz crea y reutiliza una imagen de la altura elegida sin volver a calcular el generador.
+`worker.js` usa una cuadrícula fija de teselas de 1.024 bloques de lado. La previsualización tiene 16 × 16 muestras y la definitiva 64 × 64. El worker reutiliza las muestras coincidentes de la vista rápida al completar la definitiva. La cámara escala las teselas sin elegir otro nivel de resolución. Cada muestra conserva el bioma y una lista de cambios de entorno a lo largo de Y=0..319. `strata.js` aplica las capas nativas y las comprime en franjas. La interfaz crea y reutiliza una imagen de la altura elegida sin volver a calcular el generador.
 
-Las teselas se guardan en IndexedDB antes de transferir sus ArrayBuffers al hilo principal. La transferencia evita otra copia de los mismos buffers. Una petición de semilla/vista nueva invalida los trabajos obsoletos. Los datos del subsuelo se generan a cualquier zoom, sin activar el motor completo de cuevas.
+Las teselas se guardan en IndexedDB antes de transferir sus ArrayBuffers al hilo principal. La transferencia evita otra copia de los mismos buffers. Una petición de semilla/vista nueva invalida los trabajos obsoletos. Los datos del subsuelo se generan a cualquier zoom, sin activar el motor completo de cuevas. La vista visible tiene prioridad sobre hasta cuatro teselas vecinas en la dirección del desplazamiento. Se protege lo visible y se desalojan las teselas menos recientes cuando se supera el presupuesto estimado de 48 MiB. El worker entrega una imagen lista para dibujar cuando el navegador admite ImageBitmap.
 
 ## Anclas de prefabs
 

@@ -10,7 +10,7 @@ let strataCatalog = {},
 let worker,
   workerFailed = false;
 try {
-  worker = fileMode ? { postMessage() {} } : new Worker('worker.js?v=0.12.0');
+  worker = fileMode ? { postMessage() {} } : new Worker('worker.js?v=0.13.0');
 } catch (e) {
   workerFailed = true;
   worker = { postMessage() {} };
@@ -28,7 +28,11 @@ if (fileMode) {
 let MIN = -2147482784,
   MAX = 2147482783;
 const N = 64,
-  LIMIT = 720;
+  MAP_STEP = 16,
+  TILE_SPAN = N * MAP_STEP,
+  TILE_CACHE_BYTES = 48 * 1024 * 1024,
+  PREFETCH_LIMIT = 4;
+const clampZoom = (value) => Math.max(0.08, Math.min(0.75, value));
 let cx = 0,
   cz = 0,
   zoom = 0.18,
@@ -39,7 +43,6 @@ let cx = 0,
   seed = '12345',
   tiles = new Map(),
   catalog = new Map(),
-  visible = [],
   drawQueued = false,
   pointer = null,
   hover = 0,
@@ -47,7 +50,14 @@ let cx = 0,
   viewTimer,
   viewQueued = false,
   cameraTimer,
-  tileOrder = null,
+  tileCacheBytes = 0,
+  visibleKeys = new Set(),
+  pendingTiles = new Set(),
+  lastTileRequest = '',
+  previousCenter,
+  prefetchX = 0,
+  prefetchZ = 0,
+  strataColors = new Map(),
   structures = [],
   fixedSpawns = [];
 const clamp = (v) => Math.max(MIN, Math.min(MAX, v)),
@@ -57,54 +67,86 @@ if (url.has('seed')) $('seed').value = url.get('seed');
 if (Number.isFinite(Number(url.get('x')))) cx = clamp(Number(url.get('x')));
 if (Number.isFinite(Number(url.get('z')))) cz = clamp(Number(url.get('z')));
 if (url.has('zoom') && Number.isFinite(Number(url.get('zoom'))))
-  zoom = Math.max(0.08, Math.min(32, Number(url.get('zoom'))));
+  zoom = clampZoom(Number(url.get('zoom')));
 function world(px, py) {
   return {
     x: clamp(Math.floor(cx + (px - w / 2) / zoom)),
     z: clamp(Math.floor(cz + (py - h / 2) / zoom)),
   };
 }
-function plan() {
-  const step = 2 ** Math.max(0, Math.ceil(Math.log2(Number($('quality').value || 2) / zoom))),
-    span = N * step,
-    left = cx - w / 2 / zoom,
-    top = cz - h / 2 / zoom,
-    result = [];
-  for (
-    let tz = Math.floor(Math.max(MIN, top) / span);
-    tz <= Math.floor(Math.min(MAX, top + h / zoom) / span);
-    tz++
-  )
-    for (
-      let tx = Math.floor(Math.max(MIN, left) / span);
-      tx <= Math.floor(Math.min(MAX, left + w / zoom) / span);
-      tx++
-    )
-      result.push({ key: `${step}/${tx}/${tz}`, x: tx * span, z: tz * span, step, n: N });
-  return result.sort(
-    (a, b) =>
-      (a.x + span / 2 - cx) ** 2 +
-      (a.z + span / 2 - cz) ** 2 -
-      ((b.x + span / 2 - cx) ** 2 + (b.z + span / 2 - cz) ** 2),
-  );
+function tileBounds(margin = 0) {
+  return {
+    left: Math.floor(Math.max(MIN, cx - w / 2 / zoom - margin) / TILE_SPAN),
+    right: Math.floor(Math.min(MAX, cx + w / 2 / zoom + margin) / TILE_SPAN),
+    top: Math.floor(Math.max(MIN, cz - h / 2 / zoom - margin) / TILE_SPAN),
+    bottom: Math.floor(Math.min(MAX, cz + h / 2 / zoom + margin) / TILE_SPAN),
+  };
+}
+function tileKey(x, z) {
+  return `${MAP_STEP}/${x}/${z}`;
+}
+function plan(margin = 0) {
+  const { left, right, top, bottom } = tileBounds(margin);
+  const tasks = [];
+  for (let z = top; z <= bottom; z++)
+    for (let x = left; x <= right; x++)
+      tasks.push({ key: tileKey(x, z), x: x * TILE_SPAN, z: z * TILE_SPAN, step: MAP_STEP, n: N });
+  return tasks;
+}
+function byDistance(tasks, x, z) {
+  const distance = (t) => (t.x + TILE_SPAN / 2 - x) ** 2 + (t.z + TILE_SPAN / 2 - z) ** 2;
+  return tasks.sort((a, b) => distance(a) - distance(b));
+}
+function updateTileProgress() {
+  const text = pendingTiles.size ? `${pendingTiles.size} teselas pendientes` : 'Vista calculada';
+  if ($('progress').textContent !== text) $('progress').textContent = text;
 }
 function requestView() {
   clearTimeout(cameraTimer);
   if (!initialized) return;
   if (typeof queueCenterProbe === 'function') queueCenterProbe();
   if (typeof queueIntegration === 'function') queueIntegration();
-  visible = plan();
-  const needed = visible
-    .filter((t) => !tiles.has(t.key) || tiles.get(t.key).preview)
-    .map((t) => ({
-      ...t,
-      hasPreview: tiles.has(t.key),
-      hasBiomes: tiles.has(t.key) && !tiles.get(t.key).preview,
-    }));
-  worker.postMessage({ type: 'view', generation: epoch, tasks: needed });
-  $('progress').textContent = needed.length
-    ? `${needed.length} teselas pendientes · detalle ${visible[0]?.step || 1} bloques`
-    : 'Vista calculada';
+  const visible = byDistance(plan(), cx, cz);
+  visibleKeys = new Set(visible.map((t) => t.key));
+  const needed = [];
+  for (const t of visible) {
+    const tile = tiles.get(t.key);
+    if (tile) {
+      tiles.delete(t.key);
+      tiles.set(t.key, tile);
+    }
+    if (!tile || tile.preview) needed.push({ ...t, hasPreview: Boolean(tile) });
+  }
+  pendingTiles = new Set(needed.map((t) => t.key));
+  if (previousCenter) {
+    const dx = cx - previousCenter.x,
+      dz = cz - previousCenter.z,
+      length = Math.hypot(dx, dz);
+    if (length) {
+      prefetchX = dx / length;
+      prefetchZ = dz / length;
+    }
+  }
+  previousCenter = { x: cx, z: cz };
+  const lead = TILE_SPAN + Math.max(w, h) / (2 * zoom);
+  const ahead = byDistance(
+    plan(TILE_SPAN).filter((t) => !visibleKeys.has(t.key)),
+    cx + prefetchX * lead,
+    cz + prefetchZ * lead,
+  ).slice(0, PREFETCH_LIMIT);
+  for (const t of ahead) {
+    const tile = tiles.get(t.key);
+    if (!tile || tile.preview) needed.push({ ...t, hasPreview: Boolean(tile), prefetch: true });
+  }
+  const signature = needed
+    .map((t) => t.key + (t.prefetch ? '/ahead' : ''))
+    .sort()
+    .join('|');
+  if (signature !== lastTileRequest) {
+    lastTileRequest = signature;
+    worker.postMessage({ type: 'view', generation: epoch, tasks: needed });
+  }
+  updateTileProgress();
   schedule();
   if (typeof updateOreGuide === 'function') updateOreGuide();
   clearTimeout(viewTimer);
@@ -153,17 +195,17 @@ function draw() {
   ctx.fillRect(0, 0, w, h);
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
-  // Retain already computed resolutions while the next level arrives.
-  if (!tileOrder) tileOrder = [...tiles.values()].sort((a, b) => b.step - a.step);
-  const complete =
-    visible.length && visible.every((t) => tiles.has(t.key) && !tiles.get(t.key).preview);
-  const currentKeys = complete ? new Set(visible.map((t) => t.key)) : null;
-  const ordered = tileOrder;
   const selected = $('highlight').value,
     underground = $('stratum').value === 'underground',
     depth = Number($('depth').value);
+  const ordered = [];
+  const { left, right, top, bottom } = tileBounds();
+  for (let z = top; z <= bottom; z++)
+    for (let x = left; x <= right; x++) {
+      const tile = tiles.get(tileKey(x, z));
+      if (tile) ordered.push(tile);
+    }
   for (const t of ordered) {
-    if (currentKeys && !currentKeys.has(t.key)) continue;
     const span = t.n * t.step,
       x = (t.x - cx) * zoom + w / 2,
       z = (t.z - cz) * zoom + h / 2,
@@ -173,18 +215,16 @@ function draw() {
     if (underground && t.strataOffsets) {
       if (t.strataY !== depth) {
         const pixels = new Uint8ClampedArray(t.n * t.n * 4);
+        t.strataIds = new Set();
         for (let i = 0; i < t.n * t.n; i++) {
           const id = V1Strata.at(t.strataOffsets, t.strataValues, i, depth),
-            e = strataCatalog[id],
-            color = parseInt((e?.color || '#273843').slice(1), 16);
+            color = strataColors.get(id) ?? 0x273843;
+          t.strataIds.add(id);
           pixels[i * 4] = color >>> 16;
           pixels[i * 4 + 1] = (color >>> 8) & 255;
           pixels[i * 4 + 2] = color & 255;
           pixels[i * 4 + 3] = t.pixels[i * 4 + 3];
         }
-        t.strataIds = new Set();
-        for (let i = 0; i < t.n * t.n; i++)
-          t.strataIds.add(V1Strata.at(t.strataOffsets, t.strataValues, i, depth));
         t.strataImage = document.createElement('canvas');
         t.strataImage.width = t.strataImage.height = t.n;
         t.strataImage.getContext('2d').putImageData(new ImageData(pixels, t.n, t.n), 0, 0);
@@ -194,11 +234,11 @@ function draw() {
     }
 
     if (!underground && selected !== '') {
-      const maskId = selected;
+      const maskId = Number(selected);
       if (t.maskId !== maskId) {
         const pixels = new Uint8ClampedArray(t.pixels);
         for (let i = 0; i < t.ids.length; i++) {
-          if (selected !== '' && t.ids[i] !== Number(selected)) {
+          if (t.ids[i] !== maskId) {
             pixels[i * 4] = Math.round(pixels[i * 4] * 0.16);
             pixels[i * 4 + 1] = Math.round(pixels[i * 4 + 1] * 0.16);
             pixels[i * 4 + 2] = Math.round(pixels[i * 4 + 2] * 0.16);
@@ -214,7 +254,7 @@ function draw() {
     ctx.drawImage(image, x, z, size + 0.2, size + 0.2);
     if (typeof paintHabitatTile === 'function') paintHabitatTile(t, x, z, size);
   }
-  if (typeof updateStrataLegend === 'function') updateStrataLegend();
+  if (typeof updateStrataLegend === 'function') updateStrataLegend(ordered);
   if (typeof drawSelectedPOIs === 'function') drawSelectedPOIs();
   if (typeof drawIntegration === 'function') drawIntegration();
   if (typeof drawHabitatMarkers === 'function') drawHabitatMarkers();
@@ -254,12 +294,24 @@ function draw() {
 }
 worker.onmessage = ({ data: d }) => {
   if (d.type === 'error') {
+    lastTileRequest = '';
     $('status').textContent = 'Error: ' + d.message;
     return;
   }
-  if (d.generation !== epoch) return;
+  if (d.generation !== epoch) {
+    d.image?.close();
+    return;
+  }
   if (d.type === 'ready' || d.type === 'details') {
-    if (d.environments) strataCatalog = d.environments;
+    if (d.environments) {
+      strataCatalog = d.environments;
+      strataColors = new Map(
+        Object.entries(d.environments).map(([id, e]) => [
+          Number(id),
+          parseInt((e.color || '#273843').slice(1), 16),
+        ]),
+      );
+    }
     if (d.seedState) climateSeedState = d.seedState;
     initialized = true;
     MIN = d.minCoordinate;
@@ -281,7 +333,7 @@ worker.onmessage = ({ data: d }) => {
         button.onclick = () => {
           cx = s.x;
           cz = s.z;
-          zoom = Math.max(zoom, 0.6);
+          zoom = clampZoom(Math.max(zoom, 0.6));
           $('x').value = s.x;
           $('z').value = s.z;
           requestView();
@@ -298,7 +350,7 @@ worker.onmessage = ({ data: d }) => {
         button.onclick = () => {
           cx = s.x;
           cz = s.z;
-          zoom = Math.max(zoom, 4);
+          zoom = clampZoom(4);
           $('x').value = Math.round(s.x);
           $('z').value = Math.round(s.z);
           requestView();
@@ -326,24 +378,39 @@ worker.onmessage = ({ data: d }) => {
   }
   if (d.type === 'pin' && typeof receiveMapPin === 'function') receiveMapPin(d);
   if (d.type === 'tile') {
-    tileOrder = null;
-    const image = document.createElement('canvas');
-    image.width = d.n;
-    image.height = d.n;
-    image.getContext('2d').putImageData(new ImageData(d.pixels, d.n, d.n), 0, 0);
-    tiles.delete(d.key);
-    tiles.set(d.key, { ...d, image });
-    if (typeof queueCenterProbe === 'function') queueCenterProbe();
-    const budget = Math.max(LIMIT, visible.length),
-      protectedKeys = new Set(visible.map((t) => t.key));
-    while (tiles.size > budget) {
-      const key = [...tiles.keys()].find((k) => !protectedKeys.has(k));
-      if (!key) break;
-      tiles.delete(key);
+    let image = d.image;
+    if (!image) {
+      image = document.createElement('canvas');
+      image.width = d.n;
+      image.height = d.n;
+      image.getContext('2d').putImageData(new ImageData(d.pixels, d.n, d.n), 0, 0);
     }
-    const missing = visible.filter((t) => !tiles.has(t.key) || tiles.get(t.key).preview).length;
-    $('progress').textContent = missing ? `${missing} teselas pendientes` : 'Vista calculada';
-    schedule();
+    const previous = tiles.get(d.key);
+    previous?.image.close?.();
+    tileCacheBytes -= previous?.weight || 0;
+    tiles.delete(d.key);
+    // Budget for the buffers, three map rasters and up to two habitat masks.
+    const weight =
+      d.pixels.byteLength +
+      d.ids.byteLength +
+      d.surfaceEnvironments.byteLength +
+      d.strataOffsets.byteLength +
+      d.strataValues.byteLength +
+      d.n * d.n * 28;
+    tiles.set(d.key, { ...d, image, weight });
+    tileCacheBytes += weight;
+    for (const [key, tile] of tiles) {
+      if (tileCacheBytes <= TILE_CACHE_BYTES) break;
+      if (visibleKeys.has(key)) continue;
+      tiles.delete(key);
+      tile.image.close?.();
+      tileCacheBytes -= tile.weight;
+    }
+    if (!d.preview && pendingTiles.delete(d.key)) updateTileProgress();
+    if (visibleKeys.has(d.key)) {
+      if (typeof queueCenterProbe === 'function') queueCenterProbe();
+      schedule();
+    }
   }
 
   if (d.type === 'point' && d.request === hover) {
@@ -371,10 +438,15 @@ function applySeed() {
     fixedSpawns = [];
     $('structure-list').replaceChildren();
     $('mob-list').replaceChildren();
+    for (const tile of tiles.values()) tile.image.close?.();
     tiles.clear();
-    tileOrder = null;
+    tileCacheBytes = 0;
+    lastTileRequest = '';
+    previousCenter = null;
+    prefetchX = prefetchZ = 0;
+    visibleKeys.clear();
+    pendingTiles.clear();
     if (typeof clearMapPin === 'function') clearMapPin();
-    visible = [];
     hover++;
     $('status').textContent = 'Preparando semilla…';
     $('biome').textContent = 'Mueve el cursor sobre el mapa';
@@ -413,10 +485,9 @@ $('grid').onchange = schedule;
 $('structures').onchange = schedule;
 $('fixed-mobs').onchange = schedule;
 $('highlight').onchange = schedule;
-$('quality').onchange = requestView;
 function zoomAt(factor, px = w / 2, py = h / 2) {
   const before = { x: cx + (px - w / 2) / zoom, z: cz + (py - h / 2) / zoom };
-  zoom = Math.max(0.08, Math.min(32, zoom * factor));
+  zoom = clampZoom(zoom * factor);
   cx = clamp(before.x - (px - w / 2) / zoom);
   cz = clamp(before.z - (py - h / 2) / zoom);
   requestViewSoon();
@@ -429,6 +500,7 @@ canvas.onwheel = (e) => {
   zoomAt(2 ** (-e.deltaY / 350), e.clientX - r.left, e.clientY - r.top);
 };
 const mapGestures = new AtlasMapGestures({
+  clampZoom,
   view: () => {
     const r = canvas.getBoundingClientRect();
     return { x: cx, z: cz, zoom, left: r.left, top: r.top, width: w, height: h };
